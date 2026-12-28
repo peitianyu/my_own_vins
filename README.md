@@ -24,8 +24,7 @@
 
 ```
 vins/
-├── CMakeLists.txt
-├── package.xml
+├── CMakeLists.txt                # 纯 CMake 工程（无 ROS / catkin）
 ├── config/euroc/                 # cam0/cam1 MEI 标定 + 双目 IMU 配置
 └── src/
     ├── core/                     # 零 ROS / 零 OpenCV 算法库（vins_core）
@@ -59,20 +58,20 @@ FeedImu / FeedImage
 
 ## 🔨 构建与测试
 
-依赖：ROS Noetic（catkin）、Eigen3、OpenCV（仅 app 层）、支持 AVX2/FMA 的 CPU。
-作为 package 放进 catkin 工作空间（如 `catkin_ws/src/vins`）：
+依赖：Eigen3、OpenCV（仅 app 层解码图像）、支持 AVX2/FMA 的 CPU、CMake ≥ 3.10 + C++17 编译器。
+纯 CMake 工程，**不需要 ROS / catkin**：
 
 ```bash
-cd catkin_ws
-catkin_make -DCMAKE_BUILD_TYPE=Release -j4
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
 ```
 
 单元测试（80 个用例）：
 
 ```bash
-./devel/lib/vins/vins_test --all             # 跑全部
-./devel/lib/vins/vins_test --list            # 列出用例
-./devel/lib/vins/vins_test --filter=Imu      # 按名字过滤
+./build/vins_test --all             # 跑全部
+./build/vins_test --list            # 列出用例
+./build/vins_test --filter=Imu      # 按名字过滤
 ```
 
 ## 🛰 离线评测（EuRoC）
@@ -81,7 +80,7 @@ catkin_make -DCMAKE_BUILD_TYPE=Release -j4
 （EuRoC cam0/cam1 MEI + `body_T_cam`）依次喂入图像与 IMU，输出 TUM 格式轨迹：
 
 ```bash
-./devel/lib/vins/vins_test \
+./build/vins_test \
     --mav0=/path/to/MH_01_easy/mav0 \
     --out=/path/to/traj.tum \
     [--max_frames=200] [--verbose]
