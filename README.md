@@ -38,6 +38,7 @@ vins/
     │   │   ├── estimator/        # FeatureManager + 因子（IMU / 重投影 / 逆深度 / 先验）
     │   │   └── optimizer/        # LM + LDLT 优化器
     │   └── types/                # Pose3D / Rotation / Point3D / SpeedBias / Feature / Odometry ...
+    ├── app/vins_lab/             # imgui 可视化/回放/仿真评测工具（vins_lab）
     └── app/test/                 # 单元测试 + 离线 VIO 评测（vins_test）
 ```
 
@@ -72,6 +73,27 @@ cmake --build build -j4
 ./build/vins_test --all             # 跑全部
 ./build/vins_test --list            # 列出用例
 ./build/vins_test --filter=Imu      # 按名字过滤
+```
+
+## 🔬 VINS Lab（imgui 可视化 / 回放 / 仿真）
+
+`vins_lab` 是对齐 `soft2_lab` 的评测工具：图像特征 overlay、指标曲线、2D 轨迹地图（含 GT）、
+逐帧诊断表、参数重跑、断点、trace 回放与 baseline 对照。设计见
+[`doc/vins_lab_design.md`](doc/vins_lab_design.md)。
+
+```bash
+# GUI（WSL 无显示器时用 xvfb-run / VcXsrv）
+./build/vins_lab --mav0=/data/MH_01_easy/mav0 --cfg=config/euroc --autoplay --speed=1
+
+# 无头跑 + 写 trace（帧级 CSV：诊断 + 位姿 + GT 误差）
+./build/vins_lab --headless --mav0=/data/MH_01_easy/mav0 --cfg=config/euroc \
+                 --max_frames=200 --trace=/tmp/t.csv
+
+# trace 回放 + baseline 对照
+./build/vins_lab --replay=/tmp/t.csv --baseline=/tmp/t_other.csv
+
+# 断点：帧断点 / 每 N 帧 / 条件断点（优化失败、离群剔除、边缘化秩截断、重投影超阈值…）
+./build/vins_lab --headless --mav0=... --bp_frame=40 --bp_mask=8 --bp_every=25
 ```
 
 ## 🛰 离线评测（EuRoC）

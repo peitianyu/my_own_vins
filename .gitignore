@@ -5,3 +5,4 @@ devel/
 *.out
 .vscode/
 .idea/
+imgui.ini

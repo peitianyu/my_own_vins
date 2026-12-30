@@ -21,6 +21,7 @@
 #include "module/estimator/factor/imu_factor.h"
 #include "module/estimator/factor/inverse_depth_factor.h"
 #include "module/estimator/factor/prior_factor.h"
+#include "logic/vio_logic/vio_diag.h"
 #include "module/optimizer/optimizer.h"
 #include "module/feature_tracker/feature_tracker.h"
 #include "module/preintegration/imu_preintegration.h"
@@ -71,6 +72,15 @@ class VioLogic {
     const FeatureManager &features() const { return m_fm; }
     void setVerbose(bool v) { m_verbose = v; }
 
+    // ---- 只读诊断（每帧 FeedImage 结束时填充，见 vio_diag.h）----
+    const DiagFrame &lastDiag() const { return m_diagf; }
+    const DiagDerived &lastDerived() const { return m_derived; }
+    const std::vector<FeatureView> &lastFeatures() const { return m_feat_views; }
+    const std::vector<WindowState> &lastWindow() const { return m_window_states; }
+    int windowSize() const { return m_cfg.m_window_size; }
+    // 最近一帧输出位姿（T_w_b）；未初始化/无有效输出时 valid=false
+    const Odometry &lastOdometry() const { return m_last_odom; }
+
   private:
     struct RhoVarInfo {
         int m_offset = -1;
@@ -86,29 +96,17 @@ class VioLogic {
         std::vector<RhoVarInfo> m_rho_vars;
     };
 
-    // 每帧诊断统计（VINS_DIAG_CSV=path 时输出 CSV）
-    struct DiagFrame {
-        double m_t = 0.0, m_dt = 0.0;
-        int m_input_pts = 0, m_tracked_ok = 0, m_left_reject = 0, m_new_pts = 0;
-        int m_out_feats = 0, m_right_ok = 0, m_right_reject = 0;
-        int m_proj_factors = 0, m_feats_used = 0, m_prior_rank = 0;
-        double m_init_cost = 0.0, m_final_cost = 0.0;
-        int m_opt_iter = 0, m_opt_conv = 0;
-        double m_t_eval = 0.0, m_t_linear = 0.0, m_t_solve = 0.0;
-        int m_outlier_removed = 0;
-        int m_marg_feats = 0, m_marg_nd = 0, m_marg_rank = 0;
-        double m_marg_obs_mean = 0.0;
-        double m_marg_eig_max = 0.0, m_marg_eig_min_keep = 0.0, m_marg_eig_max_drop = 0.0;
-        double m_marg_drop_energy_frac = 0.0, m_t_marg = 0.0;
-        double m_pred_err_pos = 0.0, m_pred_err_vel = 0.0;
-        int m_keyframe = 0;
-        double m_parallax_px = 0.0;
-        int m_last_track_num = 0, m_long_track_num = 0, m_new_feat_num = 0;
-    };
+    // 每帧诊断统计（VINS_DIAG_CSV=path 时输出 CSV）；DiagFrame 定义见 vio_diag.h
     DiagFrame m_diagf;
+    DiagDerived m_derived;
+    std::vector<FeatureView> m_feat_views;
+    std::vector<WindowState> m_window_states;
+    Odometry m_last_odom;
     std::ofstream m_diag_csv;
     bool m_diag_init = false;
     void WriteDiagFrame(double t);
+    // 计算派生统计 + 特征视图 + 窗口状态（每帧结束时调用，见 recordStats）
+    void FillDiagSnapshot(double t, int num_slots);
 
     // 窗口因子图（BuildWindow 构建，因子对象需存活到 solve/linearize 结束）
     struct WindowFactors {

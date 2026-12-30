@@ -1142,7 +1142,7 @@ void VioLogic::SlideWindow()
 
 void VioLogic::PublishOdometry(double t)
 {
-    if (!m_cb || m_fc < 0)
+    if (m_fc < 0)
     {
         return;
     }
@@ -1151,6 +1151,11 @@ void VioLogic::PublishOdometry(double t)
     odom.m_pose = m_pose[m_fc];
     odom.m_velocity = m_sb[m_fc].m_v;
     odom.m_valid = m_initialized;
+    m_last_odom = odom;  // 诊断/可视化用（无回调时也更新）
+    if (!m_cb)
+    {
+        return;
+    }
     m_cb(odom);
 }
 
@@ -1211,9 +1216,15 @@ void VioLogic::FeedImage(double t, const Image &img0, const Image *img1)
 
     auto recordStats = [&]() {
         const auto t_end = std::chrono::steady_clock::now();
-        m_stat_track += std::chrono::duration<double, std::milli>(t_track1 - t_frame0).count();
-        m_stat_total += std::chrono::duration<double, std::milli>(t_end - t_frame0).count();
+        const double track_ms = std::chrono::duration<double, std::milli>(t_track1 - t_frame0).count();
+        const double total_ms = std::chrono::duration<double, std::milli>(t_end - t_frame0).count();
+        m_stat_track += track_ms;
+        m_stat_total += total_ms;
         ++m_stat_frames;
+        m_diagf.m_t_track_ms = track_ms;
+        m_diagf.m_t_total_ms = total_ms;
+        m_diagf.m_initialized = m_initialized ? 1 : 0;
+        FillDiagSnapshot(t, m_has_frame ? (m_fc + 1) : 0);
         if (m_diag_csv.is_open())
         {
             WriteDiagFrame(t);
@@ -1266,6 +1277,7 @@ void VioLogic::FeedImage(double t, const Image &img0, const Image *img1)
             SolveGyroBiasAndRepropagate(slots);
             const auto t_opt0 = std::chrono::steady_clock::now();
             const bool ok_opt = OptimizeWindow(slots, nullptr);
+            m_diagf.m_ok_opt = ok_opt ? 1 : 0;
             if (ok_opt)
             {
                 m_initialized = true;
@@ -1321,6 +1333,7 @@ void VioLogic::FeedImage(double t, const Image &img0, const Image *img1)
 
         const auto t_opt0 = std::chrono::steady_clock::now();
         const bool ok_opt = OptimizeWindow(idx + 1, nullptr);
+        m_diagf.m_ok_opt = ok_opt ? 1 : 0;
         if (ok_opt)
         {
             RemoveOutliers(idx + 1);
@@ -1371,6 +1384,7 @@ void VioLogic::FeedImage(double t, const Image &img0, const Image *img1)
 
         const auto t_opt0 = std::chrono::steady_clock::now();
         const bool ok_opt = OptimizeWindow(idx + 1, nullptr);
+        m_diagf.m_ok_opt = ok_opt ? 1 : 0;
         if (ok_opt)
         {
             RemoveOutliers(idx + 1);
@@ -1392,41 +1406,42 @@ void VioLogic::FeedImage(double t, const Image &img0, const Image *img1)
     }
 }
 
-void VioLogic::WriteDiagFrame(double t)
+// 每帧结束时的只读诊断快照：派生统计 + 当前帧特征视图 + 滑窗状态
+void VioLogic::FillDiagSnapshot(double t, int num_slots)
 {
-    if (!m_diag_csv.is_open())
-    {
-        return;
-    }
-    const int num_slots = m_has_frame ? (m_fc + 1) : 0;
-    int active = 0, depth = 0, obs1 = 0, obs2 = 0, obs3 = 0, obs4p = 0;
-    int start0 = 0, start0_depth = 0, start0_obs_sum = 0, obs_len_sum = 0;
+    (void)t;
+    DiagDerived d;
+    m_feat_views.clear();
+    m_window_states.clear();
+
+    int start0_obs_sum = 0, obs_len_sum = 0;
     for (const auto &kv : m_fm.tracks())
     {
         const FeatureTrack &tr = kv.second;
-        ++active;
+        ++d.m_active;
         const int nobs = static_cast<int>(tr.m_obs.size());
         obs_len_sum += nobs;
         if (tr.m_inv_depth > 0.0)
         {
-            ++depth;
-            if (nobs == 1) ++obs1;
-            else if (nobs == 2) ++obs2;
-            else if (nobs == 3) ++obs3;
-            else ++obs4p;
+            ++d.m_depth;
+            if (nobs == 1) ++d.m_obs1;
+            else if (nobs == 2) ++d.m_obs2;
+            else if (nobs == 3) ++d.m_obs3;
+            else ++d.m_obs4p;
         }
         if (tr.m_start_frame == 0)
         {
-            ++start0;
+            ++d.m_start0;
             start0_obs_sum += nobs;
-            if (tr.m_inv_depth > 0.0) ++start0_depth;
+            if (tr.m_inv_depth > 0.0) ++d.m_start0_depth;
         }
     }
-    const double obs_mean = active > 0 ? static_cast<double>(obs_len_sum) / active : 0.0;
-    const double start0_obs_mean = start0 > 0 ? static_cast<double>(start0_obs_sum) / start0 : 0.0;
+    d.m_obs_mean = d.m_active > 0 ? static_cast<double>(obs_len_sum) / d.m_active : 0.0;
+    d.m_start0_obs_mean = d.m_start0 > 0 ? static_cast<double>(start0_obs_sum) / d.m_start0 : 0.0;
 
     double huber = 1.0;
     if (const char *hb = std::getenv("VINS_HUBER")) huber = std::atof(hb);
+
     double mean_err = 0.0, max_err = 0.0;
     int n_obs = 0, n_huber = 0;
     if (num_slots > 0)
@@ -1442,6 +1457,8 @@ void VioLogic::WriteDiagFrame(double t)
             const Vec3 P_c_i = host_h / tr.m_inv_depth;
             const Vec3 P_b_i = m_cfg.m_T_b_c0.R() * P_c_i + m_cfg.m_T_b_c0.t();
             const Vec3 P_w = m_pose[i].R() * P_b_i + m_pose[i].t();
+            double pt_err_sum = 0.0;
+            int pt_obs = 0;
             for (int k = 0; k < nobs; ++k)
             {
                 const int j = i + k;
@@ -1455,6 +1472,8 @@ void VioLogic::WriteDiagFrame(double t)
                     {
                         const double e = (uv - ob.m_uv).norm();
                         mean_err += e;
+                        pt_err_sum += e;
+                        ++pt_obs;
                         if (e > max_err) max_err = e;
                         ++n_obs;
                         if (e / m_cfg.m_sigma_px > huber) ++n_huber;
@@ -1469,16 +1488,70 @@ void VioLogic::WriteDiagFrame(double t)
                     {
                         const double e = (uv - ob.m_uv_right).norm();
                         mean_err += e;
+                        pt_err_sum += e;
+                        ++pt_obs;
                         if (e > max_err) max_err = e;
                         ++n_obs;
                         if (e / m_cfg.m_sigma_px > huber) ++n_huber;
                     }
                 }
             }
+            // 特征视图：只列出在当前帧（槽位 num_slots-1）仍有观测的特征
+            const int curr_slot = num_slots - 1;
+            if (i + nobs - 1 == curr_slot)
+            {
+                const FeatureObs &ob = tr.m_obs[nobs - 1];
+                FeatureView fv;
+                fv.m_id = tr.m_id;
+                fv.m_slot = curr_slot;
+                fv.m_uv = ob.m_uv;
+                fv.m_has_right = ob.m_has_right;
+                fv.m_uv_right = ob.m_uv_right;
+                fv.m_has_depth = tr.m_inv_depth > 0.0;
+                fv.m_inv_depth = tr.m_inv_depth;
+                fv.m_track_len = nobs;
+                fv.m_start_frame = tr.m_start_frame;
+                fv.m_depth_m = tr.m_inv_depth > 0.0 ? 1.0 / tr.m_inv_depth : 0.0;
+                fv.m_reproj_mean_px = pt_obs > 0 ? pt_err_sum / pt_obs : -1.0;
+                fv.m_obs_used = tr.m_used_num;
+                m_feat_views.push_back(fv);
+            }
         }
     }
-    const double reproj_mean = n_obs > 0 ? mean_err / n_obs : 0.0;
-    const double huber_frac = n_obs > 0 ? static_cast<double>(n_huber) / n_obs : 0.0;
+    d.m_n_obs_eval = n_obs;
+    d.m_reproj_mean_px = n_obs > 0 ? mean_err / n_obs : 0.0;
+    d.m_reproj_max_px = max_err;
+    d.m_huber_frac = n_obs > 0 ? static_cast<double>(n_huber) / n_obs : 0.0;
+    m_derived = d;
+
+    // 滑窗状态（槽位 0..num_slots-1）
+    for (int i = 0; i < num_slots && i <= MAX_WINDOW; ++i)
+    {
+        WindowState ws;
+        ws.m_valid = true;
+        ws.m_slot = i;
+        ws.m_t = m_time[i];
+        ws.m_pose = m_pose[i];
+        ws.m_sb = m_sb[i];
+        m_window_states.push_back(ws);
+    }
+}
+
+void VioLogic::WriteDiagFrame(double t)
+{
+    if (!m_diag_csv.is_open())
+    {
+        return;
+    }
+    const int num_slots = m_has_frame ? (m_fc + 1) : 0;
+    const DiagDerived &d = m_derived;
+    const int active = d.m_active, depth = d.m_depth;
+    const int obs1 = d.m_obs1, obs2 = d.m_obs2, obs3 = d.m_obs3, obs4p = d.m_obs4p;
+    const int start0 = d.m_start0, start0_depth = d.m_start0_depth;
+    const double obs_mean = d.m_obs_mean, start0_obs_mean = d.m_start0_obs_mean;
+    const double reproj_mean = d.m_reproj_mean_px, max_err = d.m_reproj_max_px;
+    const double huber_frac = d.m_huber_frac;
+    const int n_obs = d.m_n_obs_eval;
     const SpeedBias &sb_latest = m_sb[m_has_frame ? (num_slots - 1) : 0];
 
     m_diag_csv << m_fc << "," << std::setprecision(9) << t << "," << m_diagf.m_dt << ","
